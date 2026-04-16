@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>URL Log Scraper</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    body { background: #f0f2f5; }
+    .card { border: none; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+    .card-header { border-radius: 12px 12px 0 0 !important; font-weight: 600; }
+
+    /* Progress log */
+    #log-box {
+      height: 260px; overflow-y: auto;
+      background: #1e1e2e; color: #cdd6f4;
+      font-family: "Consolas", monospace; font-size: .8rem;
+      padding: 10px 14px; border-radius: 8px;
+    }
+    #log-box .ts        { color: #6c7086; margin-right: 6px; }
+    #log-box .info-line { color: #89dceb; }
+    #log-box .prog-line { color: #cdd6f4; }
+    #log-box .done-line { color: #a6e3a1; font-weight: bold; }
+    #log-box .err-line  { color: #f38ba8; font-weight: bold; }
+
+    /* Table */
+    #result-table-wrap { overflow-x: auto; max-height: 440px; overflow-y: auto; }
+    #result-table      { font-size: .76rem; white-space: nowrap; }
+    #result-table thead th {
+      position: sticky; top: 0;
+      background: #343a40; color: #fff; z-index: 1;
+    }
+    .tbl-loading { opacity: .4; pointer-events: none; }
+
+    /* Graph */
+    #graph-section { border-top: 1px solid #dee2e6; margin-top: 1.2rem; padding-top: 1.2rem; }
+    #chart-wrap    { position: relative; height: 370px; }
+    .agg-btn       { min-width: 100px; }
+
+    .badge-rows { font-size: .9rem; }
+    .spinner-sm { width: 1.1rem; height: 1.1rem; }
+  </style>
+</head>
+<body>
+<div class="container py-5" style="max-width:1100px">
+
+  <!-- Header -->
+  <div class="text-center mb-4">
+    <h2 class="fw-bold mb-1">URL Log Scraper</h2>
+    <p class="text-muted">Fetches and parses OAG Fare Collecta log files</p>
+  </div>
+
+  <!-- ── Parameters card ─────────────────────────────────────────── -->
+  <div class="card mb-4">
+    <div class="card-header bg-primary text-white">Parameters</div>
+    <div class="card-body">
+      <div class="row g-3">
+        <div class="col-md-3">
+          <label class="form-label fw-semibold">Start Date &amp; Hour</label>
+          <input type="datetime-local" id="start_date" class="form-control" />
+        </div>
+        <div class="col-md-3">
+          <label class="form-label fw-semibold">End Date &amp; Hour</label>
+          <input type="datetime-local" id="end_date" class="form-control" />
+        </div>
+        <div class="col-md-2">
+          <label class="form-label fw-semibold">Booking Site ID</label>
+          <input type="text" id="booking_site_id" class="form-control" placeholder="e.g. 101" />
+        </div>
+        <div class="col-md-2">
+          <label class="form-label fw-semibold">Datasource ID</label>
+          <input type="text" id="datasource_id" class="form-control" placeholder="e.g. 3561" />
+        </div>
+        <div class="col-md-2">
+          <label class="form-label fw-semibold">Log Type</label>
+          <div class="btn-group w-100" role="group">
+            <button type="button" id="btn-type-urlvisits"
+                    class="btn btn-primary btn-sm"
+                    onclick="setLogType('urlvisits')">URL Visits</button>
+            <button type="button" id="btn-type-filtererrors"
+                    class="btn btn-outline-primary btn-sm"
+                    onclick="setLogType('filtererrors')">Filter Errors</button>
+          </div>
+        </div>
+      </div>
+      <div class="mt-4 d-flex align-items-center gap-3">
+        <button class="btn btn-primary px-4" id="btn-scrape" onclick="startScrape()">Scrape</button>
+        <span id="row-counter" class="badge bg-secondary badge-rows d-none">0 rows collected</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Progress card ───────────────────────────────────────────── -->
+  <div class="card mb-4 d-none" id="progress-card">
+    <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+      <span>
+        <span class="spinner-border spinner-sm text-light me-2" id="spinner" role="status"></span>
+        Progress
+      </span>
+      <small id="status-label" class="text-warning">Running…</small>
+    </div>
+    <div class="card-body p-2">
+      <div id="log-box"></div>
+    </div>
+  </div>
+
+  <!-- ── Results card ────────────────────────────────────────────── -->
+  <div class="card d-none" id="results-card">
+    <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
+      <span>Results</span>
+      <span id="result-badge" class="badge bg-light text-dark badge-rows"></span>
+    </div>
+    <div class="card-body">
+
+      <!-- Table filters -->
+      <div class="d-flex gap-2 flex-wrap align-items-end mb-3" id="tbl-filters">
+        <div id="filter-status-wrap">
+          <label class="form-label mb-1 small fw-semibold">Status Code</label>
+          <select id="tbl-status" class="form-select form-select-sm" style="min-width:130px" onchange="loadRows(1)">
+            <option value="">All</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label mb-1 small fw-semibold">Origin</label>
+          <select id="tbl-origin" class="form-select form-select-sm" style="min-width:110px" onchange="loadRows(1)">
+            <option value="">All</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label mb-1 small fw-semibold">Destination</label>
+          <select id="tbl-dest" class="form-select form-select-sm" style="min-width:120px" onchange="loadRows(1)">
+            <option value="">All</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label mb-1 small fw-semibold">Cabin</label>
+          <select id="tbl-cabin" class="form-select form-select-sm" style="min-width:100px" onchange="loadRows(1)">
+            <option value="">All</option>
+          </select>
+        </div>
+        <div class="ms-auto">
+          <label class="form-label mb-1 small fw-semibold">Rows per page</label>
+          <select id="tbl-size" class="form-select form-select-sm" style="min-width:90px" onchange="changeSize()">
+            <option value="100">100</option>
+            <option value="500" selected>500</option>
+            <option value="1000">1 000</option>
+            <option value="2000">2 000</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Table -->
+      <div id="result-table-wrap">
+        <table class="table table-sm table-bordered table-hover mb-0" id="result-table">
+          <thead id="result-thead"></thead>
+          <tbody id="result-tbody">
+            <tr><td colspan="99" class="text-center text-muted py-4">No data loaded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Pagination bar -->
+      <div class="d-flex justify-content-between align-items-center mt-2 flex-wrap gap-2">
+        <span class="text-muted small" id="rows-info"></span>
+        <div class="d-flex align-items-center gap-1">
+          <button class="btn btn-sm btn-outline-secondary" id="btn-first"
+                  onclick="loadRows(1)" title="First page">«</button>
+          <button class="btn btn-sm btn-outline-secondary" id="btn-prev"
+                  onclick="loadRows(currentPage - 1)" title="Previous">‹</button>
+          <span class="px-2 small" id="page-indicator">Page 1 of 1</span>
+          <button class="btn btn-sm btn-outline-secondary" id="btn-next"
+                  onclick="loadRows(currentPage + 1)" title="Next">›</button>
+          <button class="btn btn-sm btn-outline-secondary" id="btn-last"
+                  onclick="loadRows(totalPages)" title="Last page">»</button>
+        </div>
+      </div>
+
+      <!-- Action buttons -->
+      <div class="mt-3 d-flex align-items-center gap-3 flex-wrap">
+        <a id="btn-download" href="#" class="btn btn-success">Download CSV</a>
+        <button class="btn btn-info text-white" id="btn-show-graph" onclick="showGraphOptions()">
+          Show Graph
+        </button>
+      </div>
+
+      <!-- ── Graph section ─────────────────────────────────────── -->
+      <div id="graph-section" class="d-none">
+        <div id="graph-agg-options">
+          <p class="mb-2 fw-semibold text-secondary small">Choose aggregation:</p>
+          <div class="btn-group mb-3">
+            <button id="btn-agg-second" class="btn btn-outline-primary agg-btn"
+                    onclick="selectAgg('second')">Per Second</button>
+            <button id="btn-agg-minute" class="btn btn-outline-primary agg-btn"
+                    onclick="selectAgg('minute')">Per Minute</button>
+            <button id="btn-agg-hour"   class="btn btn-outline-primary agg-btn"
+                    onclick="selectAgg('hour')">Per Hour</button>
+          </div>
+        </div>
+
+        <div id="graph-chart-area" class="d-none">
+          <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+            <label class="form-label mb-0 fw-semibold small">URL Path:</label>
+            <select id="filter-urlpath" class="form-select form-select-sm" style="max-width:240px"
+                    onchange="loadChart()">
+              <option value="">All</option>
+            </select>
+            <label class="form-label mb-0 fw-semibold small ms-2">Status Code:</label>
+            <select id="filter-status" class="form-select form-select-sm" style="max-width:140px"
+                    onchange="loadChart()">
+              <option value="">All</option>
+            </select>
+            <span id="chart-info" class="ms-2 text-muted small"></span>
+          </div>
+          <div id="chart-wrap">
+            <canvas id="req-chart"></canvas>
+          </div>
+        </div>
+      </div><!-- /graph-section -->
+
+    </div><!-- /card-body -->
+  </div><!-- /results-card -->
+
+</div><!-- /container -->
+
+<script>
+// ─── State ───────────────────────────────────────────────────────────────────
+let currentSource   = null;
+let currentFilename = null;
+let currentAgg      = null;
+let chartInstance   = null;
+let tableColumns    = [];
+let currentPage     = 1;
+let totalPages      = 1;
+let totalRows       = 0;
+let currentLogType  = 'urlvisits';
+
+function setLogType(type) {
+  currentLogType = type;
+  document.getElementById('btn-type-urlvisits').className =
+    'btn btn-sm ' + (type === 'urlvisits' ? 'btn-primary' : 'btn-outline-primary');
+  document.getElementById('btn-type-filtererrors').className =
+    'btn btn-sm ' + (type === 'filtererrors' ? 'btn-primary' : 'btn-outline-primary');
+}
+
+// ─── Scraping ────────────────────────────────────────────────────────────────
+function ts() { return new Date().toTimeString().slice(0, 8); }
+
+function appendLog(text, cls) {
+  const box  = document.getElementById('log-box');
+  const line = document.createElement('div');
+  line.innerHTML = `<span class="ts">[${ts()}]</span><span class="${cls}">${esc(text)}</span>`;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function startScrape() {
+  const startDate     = document.getElementById('start_date').value;
+  const endDate       = document.getElementById('end_date').value;
+  const bookingSiteId = document.getElementById('booking_site_id').value.trim();
+  const datasourceId  = document.getElementById('datasource_id').value.trim();
+
+  if (!startDate || !endDate || !bookingSiteId || !datasourceId) {
+    alert('Please fill in all four parameters.');
+    return;
+  }
+
+  // Reset
+  document.getElementById('log-box').innerHTML      = '';
+  document.getElementById('result-tbody').innerHTML = '<tr><td colspan="99" class="text-center text-muted py-4">Loading…</td></tr>';
+  document.getElementById('result-thead').innerHTML = '';
+  document.getElementById('results-card').classList.add('d-none');
+  document.getElementById('progress-card').classList.remove('d-none');
+  document.getElementById('row-counter').classList.remove('d-none');
+  document.getElementById('row-counter').textContent = '0 rows collected';
+  document.getElementById('status-label').textContent = 'Running…';
+  document.getElementById('status-label').className   = 'text-warning';
+  document.getElementById('spinner').classList.remove('d-none');
+  document.getElementById('btn-scrape').disabled = true;
+  resetGraphSection();
+
+  if (currentSource) currentSource.close();
+  currentFilename = null;
+  currentAgg      = null;
+  if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
+
+  fetch('/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ start_date: startDate, end_date: endDate,
+                           booking_site_id: bookingSiteId, datasource_id: datasourceId,
+                           log_type: currentLogType }),
+  })
+  .then(r => r.json())
+  .then(({ job_id }) => {
+    currentSource = new EventSource(`/stream/${job_id}`);
+    currentSource.onmessage = handleEvent;
+    currentSource.onerror   = () => {
+      appendLog('Connection lost.', 'err-line');
+      currentSource.close();
+      document.getElementById('btn-scrape').disabled = false;
+    };
+  })
+  .catch(err => {
+    appendLog('Failed to start: ' + err, 'err-line');
+    document.getElementById('btn-scrape').disabled = false;
+  });
+}
+
+function handleEvent(e) {
+  const msg = JSON.parse(e.data);
+
+  if (msg.type === 'info') {
+    appendLog(msg.message, 'info-line');
+  } else if (msg.type === 'progress') {
+    appendLog(msg.message, 'prog-line');
+  } else if (msg.type === 'count') {
+    document.getElementById('row-counter').textContent =
+      `${msg.total.toLocaleString()} rows collected`;
+  } else if (msg.type === 'done') {
+    currentSource.close();
+    document.getElementById('spinner').classList.add('d-none');
+    document.getElementById('btn-scrape').disabled = false;
+
+    if (msg.rows === 0) {
+      appendLog('Done — no rows matched the date range.', 'done-line');
+      document.getElementById('status-label').textContent = 'Done (no data)';
+      document.getElementById('status-label').className   = 'text-warning';
+      document.getElementById('row-counter').textContent  = '0 rows';
+      return;
+    }
+
+    appendLog(`Done — ${msg.rows.toLocaleString()} rows saved to ${msg.filename}`, 'done-line');
+    document.getElementById('status-label').textContent = 'Completed';
+    document.getElementById('status-label').className   = 'text-success';
+    document.getElementById('row-counter').textContent  = `${msg.rows.toLocaleString()} rows collected`;
+
+    currentFilename = msg.filename;
+    tableColumns    = msg.columns || [];
+
+    // Show/hide status code filter (not present in filtererrors)
+    document.getElementById('filter-status-wrap').classList.toggle('d-none', !msg.has_graph);
+
+    // Show/hide graph button
+    document.getElementById('btn-show-graph').classList.toggle('d-none', !msg.has_graph);
+
+    // Populate table filter dropdowns
+    populateSelect('tbl-status', msg.status_codes || []);
+    populateSelect('tbl-origin', msg.origins      || []);
+    populateSelect('tbl-dest',   msg.destinations || []);
+    populateSelect('tbl-cabin',  msg.cabins        || []);
+
+    // Populate chart filter dropdowns
+    populateSelect('filter-urlpath', msg.url_paths    || []);
+    populateSelect('filter-status',  msg.status_codes || []);
+
+    // Build table header once
+    document.getElementById('result-thead').innerHTML =
+      `<tr>${tableColumns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>`;
+
+    // Wire download link
+    document.getElementById('btn-download').href =
+      `/download/${encodeURIComponent(msg.filename)}`;
+    document.getElementById('result-badge').textContent =
+      `${msg.rows.toLocaleString()} total rows`;
+    document.getElementById('results-card').classList.remove('d-none');
+
+    // Load first page
+    loadRows(1);
+
+  } else if (msg.type === 'error') {
+    appendLog('ERROR: ' + msg.message, 'err-line');
+    document.getElementById('status-label').textContent = 'Error';
+    document.getElementById('status-label').className   = 'text-danger';
+    document.getElementById('spinner').classList.add('d-none');
+    document.getElementById('btn-scrape').disabled = false;
+    currentSource.close();
+  }
+}
+
+// ─── Table pagination ─────────────────────────────────────────────────────────
+function loadRows(page) {
+  if (!currentFilename) return;
+  page = Math.max(1, page);
+
+  const size   = parseInt(document.getElementById('tbl-size').value);
+  const params = new URLSearchParams({
+    filename:    currentFilename,
+    page,
+    size,
+    status_code: document.getElementById('tbl-status').value,
+    origin:      document.getElementById('tbl-origin').value,
+    destination: document.getElementById('tbl-dest').value,
+    cabin:       document.getElementById('tbl-cabin').value,
+  });
+
+  document.getElementById('result-table-wrap').classList.add('tbl-loading');
+
+  fetch(`/rows?${params}`)
+    .then(r => r.json())
+    .then(data => {
+      currentPage = data.page;
+      totalPages  = data.total_pages;
+      totalRows   = data.total;
+
+      // Render rows
+      const tbody = document.getElementById('result-tbody');
+      if (data.rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="99" class="text-center text-muted py-3">No rows match the current filters.</td></tr>';
+      } else {
+        tbody.innerHTML = data.rows.map(row =>
+          `<tr>${tableColumns.map(c => `<td>${esc(row[c] ?? '')}</td>`).join('')}</tr>`
+        ).join('');
+      }
+
+      // Update pagination info
+      const start = (currentPage - 1) * data.size + 1;
+      const end   = Math.min(currentPage * data.size, totalRows);
+      document.getElementById('rows-info').textContent =
+        totalRows === 0 ? 'No rows' :
+        `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${totalRows.toLocaleString()} rows`;
+      document.getElementById('page-indicator').textContent =
+        `Page ${currentPage} of ${totalPages.toLocaleString()}`;
+
+      // Enable/disable pagination buttons
+      document.getElementById('btn-first').disabled = currentPage <= 1;
+      document.getElementById('btn-prev').disabled  = currentPage <= 1;
+      document.getElementById('btn-next').disabled  = currentPage >= totalPages;
+      document.getElementById('btn-last').disabled  = currentPage >= totalPages;
+
+      document.getElementById('result-table-wrap').classList.remove('tbl-loading');
+    })
+    .catch(() => {
+      document.getElementById('result-table-wrap').classList.remove('tbl-loading');
+    });
+}
+
+function changeSize() {
+  loadRows(1);
+}
+
+// ─── Filter helpers ───────────────────────────────────────────────────────────
+function populateSelect(id, values) {
+  const sel = document.getElementById(id);
+  sel.innerHTML = '<option value="">All</option>' +
+    values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+}
+
+// ─── Graph ────────────────────────────────────────────────────────────────────
+function resetGraphSection() {
+  document.getElementById('graph-section').classList.add('d-none');
+  document.getElementById('graph-chart-area').classList.add('d-none');
+  document.getElementById('btn-show-graph').textContent = 'Show Graph';
+  document.getElementById('btn-show-graph').onclick = showGraphOptions;
+  ['second','minute','hour'].forEach(a => {
+    const b = document.getElementById(`btn-agg-${a}`);
+    b.classList.replace('btn-primary','btn-outline-primary');
+  });
+  document.getElementById('chart-info').textContent = '';
+}
+
+function showGraphOptions() {
+  document.getElementById('graph-section').classList.remove('d-none');
+  document.getElementById('graph-section').scrollIntoView({ behavior:'smooth', block:'nearest' });
+  const btn = document.getElementById('btn-show-graph');
+  btn.textContent = 'Hide Graph';
+  btn.onclick = hideGraph;
+}
+
+function hideGraph() {
+  document.getElementById('graph-section').classList.add('d-none');
+  const btn = document.getElementById('btn-show-graph');
+  btn.textContent = 'Show Graph';
+  btn.onclick = showGraphOptions;
+}
+
+function selectAgg(agg) {
+  currentAgg = agg;
+  ['second','minute','hour'].forEach(a => {
+    const b = document.getElementById(`btn-agg-${a}`);
+    a === agg
+      ? b.classList.replace('btn-outline-primary','btn-primary')
+      : b.classList.replace('btn-primary','btn-outline-primary');
+  });
+  document.getElementById('graph-chart-area').classList.remove('d-none');
+  loadChart();
+}
+
+async function loadChart() {
+  if (!currentFilename || !currentAgg) return;
+  const params = new URLSearchParams({
+    filename:    currentFilename,
+    aggregation: currentAgg,
+    url_path:    document.getElementById('filter-urlpath').value,
+    status_code: document.getElementById('filter-status').value,
+  });
+  document.getElementById('chart-info').textContent = 'Loading…';
+  try {
+    const d = await fetch(`/chart-data?${params}`).then(r => r.json());
+    if (d.error) { document.getElementById('chart-info').textContent = 'Error: ' + d.error; return; }
+    renderChart(d.labels, d.data);
+    const total = d.data.reduce((a,b) => a+b, 0);
+    document.getElementById('chart-info').textContent =
+      `${d.total_points.toLocaleString()} buckets · ${total.toLocaleString()} matching requests`;
+  } catch {
+    document.getElementById('chart-info').textContent = 'Failed to load chart data.';
+  }
+}
+
+function renderChart(labels, data) {
+  const ctx         = document.getElementById('req-chart').getContext('2d');
+  const pointRadius = labels.length > 300 ? 0 : labels.length > 100 ? 1 : 3;
+  if (chartInstance) {
+    chartInstance.data.labels = labels;
+    chartInstance.data.datasets[0].data        = data;
+    chartInstance.data.datasets[0].pointRadius = pointRadius;
+    chartInstance.update('active');
+    return;
+  }
+  chartInstance = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Requests', data,
+        borderColor: '#0d6efd', backgroundColor: 'rgba(13,110,253,0.08)',
+        fill: true, tension: 0.3, pointRadius, pointHoverRadius: 5, borderWidth: 2,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      interaction: { mode:'index', intersect:false },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: {
+          title: i => i[0].label,
+          label: i => ` ${i.raw.toLocaleString()} requests`,
+        }},
+      },
+      scales: {
+        x: { ticks: { maxTicksLimit:18, maxRotation:45, font:{size:10} }, grid:{color:'rgba(0,0,0,0.05)'} },
+        y: { beginAtZero:true, title:{display:true,text:'Requests',font:{size:12}},
+             ticks:{precision:0}, grid:{color:'rgba(0,0,0,0.07)'} },
+      },
+    },
+  });
+}
+</script>
+</body>
+</html>
